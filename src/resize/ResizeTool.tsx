@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { outputSize, PRESETS, ratioLabel, type SizeMode } from './layout';
+import { batchOutputSize, outputSize, PRESETS, ratioLabel, type SizeMode } from './layout';
 import { renderFrame, type Background } from './render';
 import { padVideo, type VideoJobHandle } from './video';
 
-type Media =
-  | { kind: 'image'; file: File; el: ImageBitmap; w: number; h: number }
-  | { kind: 'video'; file: File; el: HTMLVideoElement; url: string; w: number; h: number };
+type ImageItem = { kind: 'image'; id: string; file: File; el: ImageBitmap; w: number; h: number };
+type VideoItem = { kind: 'video'; id: string; file: File; el: HTMLVideoElement; url: string; w: number; h: number };
+type Item = ImageItem | VideoItem;
+type Size = { w: number; h: number };
 
 const SWATCHES = ['#000000', '#ffffff', '#1b1b1c', '#f4efe6'];
+const isVideoFile = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name);
 
 function download(blob: Blob, name: string) {
   const a = document.createElement('a');
@@ -17,8 +19,18 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
 
+/** Render one padded picture at full output size. */
+function renderImageBlob(item: ImageItem, out: Size, bg: Background, margin: number, format: 'png' | 'jpeg') {
+  const c = document.createElement('canvas');
+  c.width = out.w;
+  c.height = out.h;
+  renderFrame(c.getContext('2d')!, out.w, out.h, item.w, item.h, (cx, x, y, w, h) => cx.drawImage(item.el, x, y, w, h), bg, margin);
+  return new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), `image/${format}`, 0.95));
+}
+
 export default function ResizeTool() {
-  const [media, setMedia] = useState<Media | null>(null);
+  const [items, setItems] = useState<Item[]>([]);
+  const [sel, setSel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [presetId, setPresetId] = useState('reels');
   const [custom, setCustom] = useState({ w: 9, h: 16 });
@@ -29,24 +41,43 @@ export default function ResizeTool() {
   const [margin, setMargin] = useState(0);
   const [imgFormat, setImgFormat] = useState<'png' | 'jpeg'>('png');
   const [playing, setPlaying] = useState(false);
-  const [busy, setBusy] = useState<{ progress: number } | null>(null);
+  const [busy, setBusy] = useState<{ progress: number; label: string } | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   const fileRef = useRef<HTMLInputElement>(null);
+  const addRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const jobRef = useRef<VideoJobHandle | null>(null);
 
+  const media = items[Math.min(sel, items.length - 1)] ?? null;
+  const video = items.length === 1 && items[0].kind === 'video' ? items[0] : null;
+  const images = items.filter((i): i is ImageItem => i.kind === 'image');
+  const batch = images.length > 1;
+
   const ratio = presetId === 'custom' ? custom : PRESETS.find((p) => p.id === presetId)!;
   const ratioOk = ratio.w > 0 && ratio.h > 0;
-  const out = media && ratioOk ? outputSize(media.w, media.h, ratio.w, ratio.h, sizeMode) : null;
+  const sizesKey = items.map((i) => `${i.w}x${i.h}`).join(',');
+  const out = useMemo(() => {
+    if (!items.length || !ratioOk) return null;
+    if (video) return outputSize(video.w, video.h, ratio.w, ratio.h, sizeMode);
+    return batchOutputSize(images, ratio.w, ratio.h, sizeMode);
+  }, [sizesKey, ratio.w, ratio.h, ratioOk, sizeMode]); // eslint-disable-line react-hooks/exhaustive-deps
   const bg: Background = useMemo(() => (bgKind === 'color' ? { kind: 'color', color } : { kind: 'blur', dim }), [bgKind, color, dim]);
 
-  const load = async (file: File) => {
+  const releaseVideo = (list: Item[]) => list.forEach((i) => i.kind === 'video' && URL.revokeObjectURL(i.url));
+
+  /** Open files. One video replaces everything; images can be many, and `append` adds to the current set. */
+  const load = async (files: File[], append: boolean) => {
+    if (!files.length) return;
     setError(null);
     jobRef.current?.cancel();
-    if (media?.kind === 'video') URL.revokeObjectURL(media.url);
-    try {
-      if (file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) {
+    const videos = files.filter(isVideoFile);
+    const imgs = files.filter((f) => !isVideoFile(f));
+    const problems: string[] = [];
+
+    if (videos.length === 1 && imgs.length === 0 && !append) {
+      const file = videos[0];
+      try {
         const url = URL.createObjectURL(file);
         const el = document.createElement('video');
         el.src = url;
@@ -58,15 +89,50 @@ export default function ResizeTool() {
           el.onloadeddata = () => res();
           el.onerror = () => rej(new Error('decode'));
         });
-        setMedia({ kind: 'video', file, el, url, w: el.videoWidth, h: el.videoHeight });
+        releaseVideo(items);
+        setItems([{ kind: 'video', id: crypto.randomUUID(), file, el, url, w: el.videoWidth, h: el.videoHeight }]);
+        setSel(0);
         setPlaying(false);
-      } else {
-        const el = await createImageBitmap(file, { imageOrientation: 'from-image' });
-        setMedia({ kind: 'image', file, el, w: el.width, h: el.height });
+      } catch {
+        setError(`Couldn't open "${file.name}". Try an MP4 or MOV.`);
       }
-    } catch {
-      setError(`Couldn't open "${file.name}". Try a JPEG, PNG, WebP, MP4 or MOV.`);
+      return;
     }
+
+    if (videos.length) problems.push(`Videos are padded one at a time, so ${videos.length === 1 ? 'the video was' : `${videos.length} videos were`} skipped.`);
+    const loaded: ImageItem[] = [];
+    for (const file of imgs) {
+      try {
+        const el = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        loaded.push({ kind: 'image', id: crypto.randomUUID(), file, el, w: el.width, h: el.height });
+      } catch {
+        problems.push(`Couldn't open "${file.name}".`);
+      }
+    }
+    if (loaded.length) {
+      const keep = append ? items.filter((i) => i.kind === 'image') : [];
+      if (!append) releaseVideo(items);
+      setItems([...keep, ...loaded]);
+      setSel(keep.length);
+      setPlaying(false);
+    }
+    if (problems.length) setError(problems.join(' '));
+  };
+
+  const remove = (id: string) => {
+    const idx = items.findIndex((i) => i.id === id);
+    releaseVideo(items.filter((i) => i.id === id));
+    setItems(items.filter((i) => i.id !== id));
+    if (sel >= idx && sel > 0) setSel(sel - 1);
+  };
+
+  const move = (idx: number, dir: -1 | 1) => {
+    const j = idx + dir;
+    if (j < 0 || j >= items.length) return;
+    const next = [...items];
+    [next[idx], next[j]] = [next[j], next[idx]];
+    setItems(next);
+    setSel(j);
   };
 
   // Draw the preview: once for images and paused video, every frame while video plays.
@@ -101,30 +167,95 @@ export default function ResizeTool() {
       cancelAnimationFrame(raf);
       v.removeEventListener('seeked', onSeeked);
     };
-  }, [media, out?.w, out?.h, bg, margin, playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [media, out, bg, margin, playing]);
 
-  const baseName = media ? media.file.name.replace(/\.[^.]+$/, '') : 'output';
   const suffix = `${ratio.w}x${ratio.h}`;
+  const ext = imgFormat === 'png' ? 'png' : 'jpg';
+  const baseOf = (f: File) => f.name.replace(/\.[^.]+$/, '');
+  // Numbered in the current order so they stay in sequence when you add them to a reel.
+  const nameFor = (item: ImageItem, idx: number) =>
+    batch ? `${String(idx + 1).padStart(2, '0')}-${baseOf(item.file)}-${suffix}.${ext}` : `${baseOf(item.file)}-${suffix}.${ext}`;
 
-  const exportImage = async () => {
-    if (!media || media.kind !== 'image' || !out) return;
-    const c = document.createElement('canvas');
-    c.width = out.w;
-    c.height = out.h;
-    renderFrame(c.getContext('2d')!, out.w, out.h, media.w, media.h, (cx, x, y, w, h) => cx.drawImage(media.el, x, y, w, h), bg, margin);
-    const blob = await new Promise<Blob | null>((r) => c.toBlob(r, `image/${imgFormat}`, 0.95));
-    if (blob) download(blob, `${baseName}-${suffix}.${imgFormat === 'png' ? 'png' : 'jpg'}`);
+  const renderAll = async () => {
+    if (!out) return [];
+    const files: File[] = [];
+    for (let i = 0; i < images.length; i++) {
+      setBusy({ progress: i / images.length, label: `Rendering ${i + 1} of ${images.length}` });
+      await new Promise((r) => setTimeout(r, 0)); // let the progress bar paint
+      const blob = await renderImageBlob(images[i], out, bg, margin, imgFormat);
+      files.push(new File([blob], nameFor(images[i], i), { type: blob.type }));
+    }
+    return files;
+  };
+
+  const exportOne = async (item: ImageItem) => {
+    if (!out) return;
+    const blob = await renderImageBlob(item, out, bg, margin, imgFormat);
+    download(blob, nameFor(item, images.indexOf(item)));
+  };
+
+  const exportZip = async () => {
+    setError(null);
+    try {
+      const files = await renderAll();
+      setBusy({ progress: 1, label: 'Zipping' });
+      const { zipSync } = await import('fflate');
+      const entries: Record<string, [Uint8Array, { level: 0 }]> = {};
+      for (const f of files) entries[f.name] = [new Uint8Array(await f.arrayBuffer()), { level: 0 }];
+      const zip = zipSync(entries);
+      download(new Blob([zip as BlobPart], { type: 'application/zip' }), `padded-${suffix}.zip`);
+    } catch {
+      setError('Export failed. Try fewer or smaller pictures.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const canShareFiles =
+    typeof navigator !== 'undefined' &&
+    'canShare' in navigator &&
+    navigator.canShare({ files: [new File([new Uint8Array(1)], 'x.png', { type: 'image/png' })] });
+
+  // Phones only open the share sheet straight after a tap. Rendering many pictures can take longer
+  // than that, so if the browser refuses, keep the files and share them instantly on the next tap.
+  const [prepared, setPrepared] = useState<File[] | null>(null);
+  useEffect(() => setPrepared(null), [items, out, bg, margin, imgFormat]);
+
+  const shareAll = async () => {
+    setError(null);
+    let files = prepared;
+    try {
+      if (!files) {
+        files = await renderAll();
+        setBusy(null);
+      }
+      await navigator.share({ files });
+      setPrepared(null);
+    } catch (e) {
+      const name = e instanceof Error ? e.name : '';
+      if (name === 'NotAllowedError' && files) setPrepared(files);
+      else if (name !== 'AbortError') setError("Couldn't open the share sheet. Use Download all instead.");
+    } finally {
+      setBusy(null);
+    }
   };
 
   const exportVideo = async () => {
-    if (!media || media.kind !== 'video' || !out) return;
+    if (!video || !out) return;
     setPlaying(false);
     setError(null);
-    setBusy({ progress: 0 });
-    const job = padVideo({ file: media.file, outW: out.w, outH: out.h, bg, marginPct: margin, onProgress: (p) => setBusy({ progress: p }) });
+    setBusy({ progress: 0, label: 'Encoding' });
+    const job = padVideo({
+      file: video.file,
+      outW: out.w,
+      outH: out.h,
+      bg,
+      marginPct: margin,
+      onProgress: (p) => setBusy({ progress: p, label: 'Encoding' }),
+    });
     jobRef.current = job;
     try {
-      download(await job.promise, `${baseName}-${suffix}.mp4`);
+      download(await job.promise, `${baseOf(video.file)}-${suffix}.mp4`);
     } catch (e) {
       if (!(e instanceof Error && e.name === 'ConversionCanceledError')) {
         setError(e instanceof Error ? e.message : 'Video export failed.');
@@ -134,6 +265,21 @@ export default function ResizeTool() {
       jobRef.current = null;
     }
   };
+
+  const fileInput = (ref: React.RefObject<HTMLInputElement | null>, append: boolean, accept: string) => (
+    <input
+      ref={ref}
+      type="file"
+      accept={accept}
+      multiple
+      hidden
+      onChange={(e) => {
+        const fs = Array.from(e.target.files ?? []);
+        e.target.value = '';
+        load(fs, append);
+      }}
+    />
+  );
 
   return (
     <div
@@ -146,28 +292,21 @@ export default function ResizeTool() {
       onDrop={(e) => {
         e.preventDefault();
         setDragOver(false);
-        const f = e.dataTransfer.files[0];
-        if (f) load(f);
+        const fs = Array.from(e.dataTransfer.files);
+        // Dropping more pictures onto a set of pictures adds to it.
+        load(fs, items.length > 0 && !video && fs.every((f) => !isVideoFile(f)));
       }}
     >
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/*,video/*"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) load(f);
-          e.target.value = '';
-        }}
-      />
+      {fileInput(fileRef, false, 'image/*,video/*')}
+      {fileInput(addRef, true, 'image/*')}
       {error && <div className="error" role="alert">{error}</div>}
 
       {!media ? (
         <button className="drop" onClick={() => fileRef.current?.click()}>
-          <span className="drop-title">Drop an image or video here, or click to choose one</span>
+          <span className="drop-title">Drop images or a video here, or click to choose</span>
           <span className="drop-sub">
-            Pads it to a new aspect ratio without cropping. Everything runs in your browser; nothing is uploaded.
+            Pads to a new aspect ratio without cropping. Pick several pictures to give them all the same shape. Everything
+            runs in your browser; nothing is uploaded.
           </span>
         </button>
       ) : (
@@ -176,42 +315,107 @@ export default function ResizeTool() {
             <div className="stage-wrap checker">
               <canvas ref={canvasRef} className="resize-canvas" />
             </div>
+
+            {!video && (
+              <div className="thumbs" role="list" aria-label="Pictures in this set">
+                {items.map((item, i) => (
+                  <Thumb
+                    key={item.id}
+                    item={item as ImageItem}
+                    index={i}
+                    out={out}
+                    bg={bg}
+                    margin={margin}
+                    selected={item === media}
+                    onSelect={() => setSel(i)}
+                    onRemove={() => remove(item.id)}
+                  />
+                ))}
+                <button className="thumb add" onClick={() => addRef.current?.click()} disabled={!!busy} title="Add more pictures">
+                  <span>+</span>
+                  Add
+                </button>
+              </div>
+            )}
+
             <div className="imagebar">
-              {media.kind === 'video' && (
+              {video && (
                 <button className="btn" onClick={() => setPlaying((p) => !p)} disabled={!!busy}>
                   {playing ? 'Pause preview' : 'Play preview'}
                 </button>
               )}
+              {batch && media && (
+                <>
+                  <button className="btn" onClick={() => move(sel, -1)} disabled={sel === 0 || !!busy} aria-label="Move earlier">
+                    ←
+                  </button>
+                  <button className="btn" onClick={() => move(sel, 1)} disabled={sel >= items.length - 1 || !!busy} aria-label="Move later">
+                    →
+                  </button>
+                </>
+              )}
               <button className="btn ghost" onClick={() => fileRef.current?.click()} disabled={!!busy}>
-                Open another file
+                {batch ? 'Start over' : 'Open another file'}
               </button>
-              {media.kind === 'image' ? (
-                <button className="btn primary" onClick={exportImage} disabled={!out}>
-                  Download {imgFormat.toUpperCase()}
-                </button>
-              ) : busy ? (
+              {busy ? (
                 <span className="progress">
                   <span className="bar">
                     <span style={{ width: `${Math.round(busy.progress * 100)}%` }} />
                   </span>
-                  {Math.round(busy.progress * 100)}%
-                  <button className="link" onClick={() => jobRef.current?.cancel()}>
-                    Cancel
+                  {busy.label === 'Encoding' ? `${Math.round(busy.progress * 100)}%` : busy.label}
+                  {video && (
+                    <button className="link" onClick={() => jobRef.current?.cancel()}>
+                      Cancel
+                    </button>
+                  )}
+                </span>
+              ) : video ? (
+                <button className="btn primary" onClick={exportVideo} disabled={!out}>
+                  Download MP4
+                </button>
+              ) : batch ? (
+                <span className="actions">
+                  <button className="btn" onClick={() => media && exportOne(media as ImageItem)} disabled={!out}>
+                    This one
+                  </button>
+                  {canShareFiles && (
+                    <button className="btn" onClick={shareAll} disabled={!out}>
+                      {prepared ? 'Ready: tap to share' : 'Share / Save all'}
+                    </button>
+                  )}
+                  <button className="btn primary" onClick={exportZip} disabled={!out}>
+                    Download all {images.length} (.zip)
                   </button>
                 </span>
               ) : (
-                <button className="btn primary" onClick={exportVideo} disabled={!out}>
-                  Download MP4
+                <button className="btn primary" onClick={() => media && exportOne(media as ImageItem)} disabled={!out}>
+                  Download {imgFormat.toUpperCase()}
                 </button>
               )}
             </div>
             <p className="muted small">
+              {batch && <>#{sel + 1} of {items.length} · </>}
               {media.file.name}: {media.w}×{media.h} ({ratioLabel(media.w, media.h)})
-              {out && <> → {out.w}×{out.h} ({ratioLabel(out.w, out.h)})</>}
+              {out && (
+                <>
+                  {' '}
+                  → {out.w}×{out.h} ({ratioLabel(out.w, out.h)}){batch && ', same for every picture'}
+                </>
+              )}
             </p>
           </section>
 
           <section className="sidecol">
+            {batch && (
+              <div className="card">
+                <h2>Batch</h2>
+                <p className="muted small" style={{ marginTop: 0 }}>
+                  All {items.length} pictures get the same aspect ratio, size and padding, so vertical and horizontal shots
+                  sit together in one reel or carousel. Files are numbered in this order; use ← → to reorder.
+                </p>
+              </div>
+            )}
+
             <div className="card">
               <h2>Aspect ratio</h2>
               <div className="harmonies">
@@ -259,7 +463,9 @@ export default function ResizeTool() {
               <p className="muted small">
                 {sizeMode === 'instagram'
                   ? 'Short side is 1080 px, the size Instagram recommends; it would downscale anything larger.'
-                  : 'Keeps every source pixel; the canvas grows to fit (capped at 3840 px).'}
+                  : batch
+                    ? 'Sized for the picture that needs the biggest canvas, so every picture keeps as much detail as possible (capped at 3840 px).'
+                    : 'Keeps every source pixel; the canvas grows to fit (capped at 3840 px).'}
               </p>
             </div>
 
@@ -295,7 +501,7 @@ export default function ResizeTool() {
               <Slider label="Extra margin" value={margin} min={0} max={20} step={0.5} onChange={setMargin} fmt={(v) => `${v}%`} />
             </div>
 
-            {media.kind === 'image' ? (
+            {!video ? (
               <div className="card">
                 <h2>Format</h2>
                 <div className="seg">
@@ -319,6 +525,41 @@ export default function ResizeTool() {
           </section>
         </main>
       )}
+    </div>
+  );
+}
+
+/** Small live preview of one picture in the batch, drawn with the current settings. */
+function Thumb(props: {
+  item: ImageItem;
+  index: number;
+  out: Size | null;
+  bg: Background;
+  margin: number;
+  selected: boolean;
+  onSelect: () => void;
+  onRemove: () => void;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const { item, out, bg, margin } = props;
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || !out) return;
+    const h = 160;
+    const w = Math.round((h * out.w) / out.h);
+    c.width = w;
+    c.height = h;
+    renderFrame(c.getContext('2d')!, w, h, item.w, item.h, (cx, x, y, ww, hh) => cx.drawImage(item.el, x, y, ww, hh), bg, margin);
+  }, [item, out, bg, margin]);
+  return (
+    <div className={`thumb${props.selected ? ' on' : ''}`} role="listitem">
+      <button className="thumb-pick" onClick={props.onSelect} aria-label={`Show picture ${props.index + 1}, ${item.file.name}`}>
+        <canvas ref={ref} />
+        <span className="thumb-num">{props.index + 1}</span>
+      </button>
+      <button className="thumb-x" onClick={props.onRemove} aria-label={`Remove picture ${props.index + 1}`}>
+        ×
+      </button>
     </div>
   );
 }
