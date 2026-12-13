@@ -70,3 +70,14 @@ export function ratioLabel(w: number, h: number): string {
   const b = Math.round(h) / g;
   return a <= 50 && b <= 50 ? `${a}:${b}` : `${(w / h).toFixed(2)}:1`;
 }
+
+/**
+ * One output size for a whole batch, so every picture comes out identical in shape and pixels.
+ * In 'source' mode it is the largest canvas any picture needs, so none is downscaled more than necessary.
+ */
+export function batchOutputSize(sizes: { w: number; h: number }[], ratioW: number, ratioH: number, mode: SizeMode) {
+  if (mode === 'instagram' || sizes.length === 0) return outputSize(1, 1, ratioW, ratioH, 'instagram');
+  return sizes
+    .map((s) => outputSize(s.w, s.h, ratioW, ratioH, 'source'))
+    .reduce((a, b) => (b.w > a.w ? b : a));
+}
