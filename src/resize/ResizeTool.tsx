@@ -211,39 +211,35 @@ export default function ResizeTool() {
     }
   };
 
-  const canShareFiles =
-    typeof navigator !== 'undefined' &&
-    'canShare' in navigator &&
-    navigator.canShare({ files: [new File([new Uint8Array(1)], 'x.png', { type: 'image/png' })] });
-
-  // Phones only open the share sheet straight after a tap. Rendering many pictures can take longer
-  // than that, so if the browser refuses, keep the files and share them instantly on the next tap.
-  const [prepared, setPrepared] = useState<File[] | null>(null);
-  useEffect(() => setPrepared(null), [items, out, bg, margin, imgFormat]);
-
-  const shareAll = async () => {
-    setError(null);
-    let files = prepared;
+  // iOS can't save a download to the photo library; the share sheet ("Save Image" / "Save Video") can.
+  const probe = (name: string, type: string) => {
     try {
-      if (!files) {
-        files = await renderAll();
-        setBusy(null);
-      }
-      await navigator.share({ files });
-      setPrepared(null);
-    } catch (e) {
-      const name = e instanceof Error ? e.name : '';
-      if (name === 'NotAllowedError' && files) setPrepared(files);
-      else if (name !== 'AbortError') setError("Couldn't open the share sheet. Use Download all instead.");
-    } finally {
-      setBusy(null);
+      return !!navigator.canShare?.({ files: [new File([new Uint8Array(1)], name, { type })] });
+    } catch {
+      return false;
     }
   };
+  const [shareImages] = useState(() => typeof navigator !== 'undefined' && probe('x.png', 'image/png'));
+  const [shareVideo] = useState(() => typeof navigator !== 'undefined' && probe('x.mp4', 'video/mp4'));
+  const [touch] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches);
+  const canSave = video ? shareVideo : shareImages;
+  // On phones, saving to Photos is the main action; on computers, downloading is.
+  const saveFirst = canSave && touch;
 
-  const exportVideo = async () => {
-    if (!video || !out) return;
+  // Phones only open the share sheet straight after a tap. Rendering or encoding can take longer
+  // than that, so if the browser refuses, keep the files and share them instantly on the next tap.
+  const [ready, setReady] = useState<File[] | null>(null);
+  const encodedRef = useRef<File | null>(null);
+  useEffect(() => {
+    setReady(null);
+    encodedRef.current = null;
+  }, [items, out, bg, margin, imgFormat]);
+
+  /** Encode the padded video once; saving and downloading reuse the result. */
+  const encodeVideo = async (): Promise<File> => {
+    if (encodedRef.current) return encodedRef.current;
+    if (!video || !out) throw new Error('No video');
     setPlaying(false);
-    setError(null);
     setBusy({ progress: 0, label: 'Encoding' });
     const job = padVideo({
       file: video.file,
@@ -255,14 +251,57 @@ export default function ResizeTool() {
     });
     jobRef.current = job;
     try {
-      download(await job.promise, `${baseOf(video.file)}-${suffix}.mp4`);
-    } catch (e) {
-      if (!(e instanceof Error && e.name === 'ConversionCanceledError')) {
-        setError(e instanceof Error ? e.message : 'Video export failed.');
+      const blob = await job.promise;
+      encodedRef.current = new File([blob], `${baseOf(video.file)}-${suffix}.mp4`, { type: 'video/mp4' });
+      return encodedRef.current;
+    } finally {
+      jobRef.current = null;
+    }
+  };
+
+  const reportError = (e: unknown, fallback: string) => {
+    const name = e instanceof Error ? e.name : '';
+    if (name === 'AbortError' || name === 'ConversionCanceledError') return;
+    setError(e instanceof Error && video ? e.message : fallback);
+  };
+
+  const saveToPhotos = async (make: () => Promise<File[]>) => {
+    setError(null);
+    let files = ready;
+    try {
+      if (!files) files = await make();
+      setBusy(null);
+      if (!navigator.canShare?.({ files })) {
+        setError("This browser can't save these files to Photos. Use Download instead.");
+        return;
       }
+      await navigator.share({ files });
+      setReady(null);
+    } catch (e) {
+      if (e instanceof Error && e.name === 'NotAllowedError' && files) setReady(files);
+      else reportError(e, "Couldn't open the share sheet. Use Download instead.");
     } finally {
       setBusy(null);
-      jobRef.current = null;
+    }
+  };
+
+  const makeCurrent = async () => {
+    if (video) return [await encodeVideo()];
+    if (batch) return renderAll();
+    const item = media as ImageItem;
+    const blob = await renderImageBlob(item, out!, bg, margin, imgFormat);
+    return [new File([blob], nameFor(item, 0), { type: blob.type })];
+  };
+
+  const exportVideo = async () => {
+    setError(null);
+    try {
+      const f = await encodeVideo();
+      download(f, f.name);
+    } catch (e) {
+      reportError(e, 'Video export failed.');
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -369,30 +408,35 @@ export default function ResizeTool() {
                     </button>
                   )}
                 </span>
-              ) : video ? (
-                <button className="btn primary" onClick={exportVideo} disabled={!out}>
-                  Download MP4
-                </button>
-              ) : batch ? (
+              ) : (
                 <span className="actions">
-                  <button className="btn" onClick={() => media && exportOne(media as ImageItem)} disabled={!out}>
-                    This one
-                  </button>
-                  {canShareFiles && (
-                    <button className="btn" onClick={shareAll} disabled={!out}>
-                      {prepared ? 'Ready: tap to share' : 'Share / Save all'}
+                  {batch && (
+                    <button className="btn" onClick={() => media && exportOne(media as ImageItem)} disabled={!out}>
+                      Download this one
                     </button>
                   )}
-                  <button className="btn primary" onClick={exportZip} disabled={!out}>
-                    Download all {images.length} (.zip)
+                  {canSave && (
+                    <button className={`btn${saveFirst ? ' primary' : ''}`} onClick={() => saveToPhotos(makeCurrent)} disabled={!out}>
+                      {ready ? 'Ready: tap to save' : batch ? `Save all ${images.length} to Photos` : 'Save to Photos'}
+                    </button>
+                  )}
+                  <button
+                    className={`btn${saveFirst ? '' : ' primary'}`}
+                    onClick={video ? exportVideo : batch ? exportZip : () => media && exportOne(media as ImageItem)}
+                    disabled={!out}
+                  >
+                    {video ? 'Download MP4' : batch ? `Download all ${images.length} (.zip)` : `Download ${imgFormat.toUpperCase()}`}
                   </button>
                 </span>
-              ) : (
-                <button className="btn primary" onClick={() => media && exportOne(media as ImageItem)} disabled={!out}>
-                  Download {imgFormat.toUpperCase()}
-                </button>
               )}
             </div>
+            {canSave && !busy && (
+              <p className="muted small hint">
+                {ready
+                  ? 'Your files are ready. Tap the button again to open the share sheet.'
+                  : `Save to Photos opens the share sheet. Choose ${video ? '“Save Video”' : batch ? '“Save Images”' : '“Save Image”'} to add ${batch ? 'them' : 'it'} to your photo library.`}
+              </p>
+            )}
             <p className="muted small">
               {batch && <>#{sel + 1} of {items.length} · </>}
               {media.file.name}: {media.w}×{media.h} ({ratioLabel(media.w, media.h)})
