@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import HarmonyTool from './HarmonyTool';
 import ResizeTool from './resize/ResizeTool';
+import CoverTool from './cover/CoverTool';
 
 const TABS = [
   { id: 'harmony', label: 'Hue harmony', title: 'Hue Harmony' },
   { id: 'resize', label: 'Resize & pad', title: 'Resize & Pad' },
+  { id: 'cover', label: 'Reel cover', title: 'Reel Cover' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
-const fromHash = (): TabId => (location.hash === '#resize' ? 'resize' : 'harmony');
+const fromHash = (): TabId => TABS.find((t) => `#${t.id}` === location.hash)?.id ?? 'harmony';
 
 export default function App() {
   const [tab, setTab] = useState<TabId>(fromHash);
@@ -41,6 +43,9 @@ export default function App() {
       </div>
       <div hidden={tab !== 'resize'}>
         <ResizeTool />
+      </div>
+      <div hidden={tab !== 'cover'}>
+        <CoverTool />
       </div>
     </div>
   );

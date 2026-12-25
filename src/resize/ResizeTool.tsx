@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { FormatCard, PaddingCard, RatioCard, SizeCard } from '../shared/controls';
+import { canShareType, download, isTouch } from '../shared/share';
 import { batchOutputSize, outputSize, PRESETS, ratioLabel, type SizeMode } from './layout';
 import { renderFrame, type Background } from './render';
 import { padVideo, type VideoJobHandle } from './video';
@@ -8,16 +10,7 @@ type VideoItem = { kind: 'video'; id: string; file: File; el: HTMLVideoElement; 
 type Item = ImageItem | VideoItem;
 type Size = { w: number; h: number };
 
-const SWATCHES = ['#000000', '#ffffff', '#1b1b1c', '#f4efe6'];
 const isVideoFile = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name);
-
-function download(blob: Blob, name: string) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-}
 
 /** Render one padded picture at full output size. */
 function renderImageBlob(item: ImageItem, out: Size, bg: Background, margin: number, format: 'png' | 'jpeg') {
@@ -212,16 +205,9 @@ export default function ResizeTool() {
   };
 
   // iOS can't save a download to the photo library; the share sheet ("Save Image" / "Save Video") can.
-  const probe = (name: string, type: string) => {
-    try {
-      return !!navigator.canShare?.({ files: [new File([new Uint8Array(1)], name, { type })] });
-    } catch {
-      return false;
-    }
-  };
-  const [shareImages] = useState(() => typeof navigator !== 'undefined' && probe('x.png', 'image/png'));
-  const [shareVideo] = useState(() => typeof navigator !== 'undefined' && probe('x.mp4', 'video/mp4'));
-  const [touch] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches);
+  const [shareImages] = useState(() => canShareType('x.png', 'image/png'));
+  const [shareVideo] = useState(() => canShareType('x.mp4', 'video/mp4'));
+  const [touch] = useState(isTouch);
   const canSave = video ? shareVideo : shareImages;
   // On phones, saving to Photos is the main action; on computers, downloading is.
   const saveFirst = canSave && touch;
@@ -460,103 +446,29 @@ export default function ResizeTool() {
               </div>
             )}
 
-            <div className="card">
-              <h2>Aspect ratio</h2>
-              <div className="harmonies">
-                {PRESETS.map((p) => (
-                  <button key={p.id} className={`harm${presetId === p.id ? ' on' : ''}`} onClick={() => setPresetId(p.id)}>
-                    <span className="harm-name">{p.label}</span>
-                    <span className="harm-dev">{p.detail}</span>
-                  </button>
-                ))}
-                <div className={`harm${presetId === 'custom' ? ' on' : ''}`} onClick={() => setPresetId('custom')}>
-                  <span className="harm-name">Custom</span>
-                  <span className="ratio-in">
-                    <input
-                      type="number"
-                      min={1}
-                      value={custom.w}
-                      aria-label="Ratio width"
-                      onChange={(e) => setCustom({ ...custom, w: Number(e.target.value) })}
-                      onFocus={() => setPresetId('custom')}
-                    />
-                    :
-                    <input
-                      type="number"
-                      min={1}
-                      value={custom.h}
-                      aria-label="Ratio height"
-                      onChange={(e) => setCustom({ ...custom, h: Number(e.target.value) })}
-                      onFocus={() => setPresetId('custom')}
-                    />
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="card">
-              <h2>Output size</h2>
-              <div className="seg">
-                <button className={sizeMode === 'instagram' ? 'on' : ''} onClick={() => setSizeMode('instagram')}>
-                  Instagram (1080 px)
-                </button>
-                <button className={sizeMode === 'source' ? 'on' : ''} onClick={() => setSizeMode('source')}>
-                  Full resolution
-                </button>
-              </div>
-              <p className="muted small">
-                {sizeMode === 'instagram'
-                  ? 'Short side is 1080 px, the size Instagram recommends; it would downscale anything larger.'
-                  : batch
-                    ? 'Sized for the picture that needs the biggest canvas, so every picture keeps as much detail as possible (capped at 3840 px).'
-                    : 'Keeps every source pixel; the canvas grows to fit (capped at 3840 px).'}
-              </p>
-            </div>
-
-            <div className="card">
-              <h2>Padding</h2>
-              <div className="seg">
-                <button className={bgKind === 'color' ? 'on' : ''} onClick={() => setBgKind('color')}>
-                  Solid color
-                </button>
-                <button className={bgKind === 'blur' ? 'on' : ''} onClick={() => setBgKind('blur')}>
-                  Blurred fill
-                </button>
-              </div>
-              {bgKind === 'color' ? (
-                <div className="swatches">
-                  {SWATCHES.map((c) => (
-                    <button
-                      key={c}
-                      className={`swatch${color === c ? ' on' : ''}`}
-                      style={{ background: c }}
-                      onClick={() => setColor(c)}
-                      aria-label={`Padding color ${c}`}
-                    />
-                  ))}
-                  <label className="swatch picker" title="Pick any color">
-                    <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="Custom padding color" />
-                  </label>
-                  <span className="muted small mono">{color}</span>
-                </div>
-              ) : (
-                <Slider label="Darken" value={dim} min={0} max={0.7} step={0.01} onChange={setDim} fmt={(v) => `${Math.round(v * 100)}%`} />
-              )}
-              <Slider label="Extra margin" value={margin} min={0} max={20} step={0.5} onChange={setMargin} fmt={(v) => `${v}%`} />
-            </div>
+            <RatioCard presetId={presetId} setPresetId={setPresetId} custom={custom} setCustom={setCustom} />
+            <SizeCard
+              sizeMode={sizeMode}
+              setSizeMode={setSizeMode}
+              sourceNote={
+                batch
+                  ? 'Sized for the picture that needs the biggest canvas, so every picture keeps as much detail as possible (capped at 3840 px).'
+                  : undefined
+              }
+            />
+            <PaddingCard
+              bgKind={bgKind}
+              setBgKind={setBgKind}
+              color={color}
+              setColor={setColor}
+              dim={dim}
+              setDim={setDim}
+              margin={margin}
+              setMargin={setMargin}
+            />
 
             {!video ? (
-              <div className="card">
-                <h2>Format</h2>
-                <div className="seg">
-                  <button className={imgFormat === 'png' ? 'on' : ''} onClick={() => setImgFormat('png')}>
-                    PNG (lossless)
-                  </button>
-                  <button className={imgFormat === 'jpeg' ? 'on' : ''} onClick={() => setImgFormat('jpeg')}>
-                    JPEG
-                  </button>
-                </div>
-              </div>
+              <FormatCard value={imgFormat} onChange={setImgFormat} />
             ) : (
               <div className="card">
                 <h2>Video</h2>
@@ -605,17 +517,5 @@ function Thumb(props: {
         ×
       </button>
     </div>
-  );
-}
-
-function Slider(props: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; fmt: (v: number) => string }) {
-  return (
-    <label className="slider">
-      <span className="slider-row">
-        <span>{props.label}</span>
-        <span className="val">{props.fmt(props.value)}</span>
-      </span>
-      <input type="range" min={props.min} max={props.max} step={props.step} value={props.value} onChange={(e) => props.onChange(Number(e.target.value))} />
-    </label>
   );
 }
