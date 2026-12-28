@@ -135,6 +135,8 @@ export function PaddingCard(props: {
   setColor: (c: string) => void;
   dim: number;
   setDim: (d: number) => void;
+  blur: number;
+  setBlur: (b: number) => void;
   margin: number;
   setMargin: (m: number) => void;
 }) {
@@ -147,13 +149,24 @@ export function PaddingCard(props: {
         label="Padding style"
         options={[
           { value: 'color', label: 'Solid color' },
-          { value: 'blur', label: 'Blurred fill' },
+          { value: 'blur', label: 'Zoomed image' },
         ]}
       />
       {props.bgKind === 'color' ? (
         <Swatches value={props.color} options={PAD_SWATCHES} onChange={props.setColor} label="Padding color" />
       ) : (
-        <Slider label="Darken" value={props.dim} min={0} max={0.7} step={0.01} onChange={props.setDim} fmt={(v) => `${Math.round(v * 100)}%`} />
+        <>
+          <Slider
+            label="Blur"
+            value={props.blur}
+            min={0}
+            max={1}
+            step={0.01}
+            onChange={props.setBlur}
+            fmt={(v) => (v <= 0.005 ? 'sharp' : `${Math.round(v * 100)}%`)}
+          />
+          <Slider label="Darken" value={props.dim} min={0} max={0.7} step={0.01} onChange={props.setDim} fmt={(v) => `${Math.round(v * 100)}%`} />
+        </>
       )}
       <Slider label="Extra margin" value={props.margin} min={0} max={20} step={0.5} onChange={props.setMargin} fmt={(v) => `${v}%`} />
     </div>

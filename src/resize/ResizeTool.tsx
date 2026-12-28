@@ -28,9 +28,10 @@ export default function ResizeTool() {
   const [presetId, setPresetId] = useState('reels');
   const [custom, setCustom] = useState({ w: 9, h: 16 });
   const [sizeMode, setSizeMode] = useState<SizeMode>('instagram');
-  const [bgKind, setBgKind] = useState<'color' | 'blur'>('color');
+  const [bgKind, setBgKind] = useState<'color' | 'blur'>('blur');
   const [color, setColor] = useState('#000000');
   const [dim, setDim] = useState(0.2);
+  const [blurAmt, setBlurAmt] = useState(1);
   const [margin, setMargin] = useState(0);
   const [imgFormat, setImgFormat] = useState<'png' | 'jpeg'>('png');
   const [playing, setPlaying] = useState(false);
@@ -55,7 +56,7 @@ export default function ResizeTool() {
     if (video) return outputSize(video.w, video.h, ratio.w, ratio.h, sizeMode);
     return batchOutputSize(images, ratio.w, ratio.h, sizeMode);
   }, [sizesKey, ratio.w, ratio.h, ratioOk, sizeMode]); // eslint-disable-line react-hooks/exhaustive-deps
-  const bg: Background = useMemo(() => (bgKind === 'color' ? { kind: 'color', color } : { kind: 'blur', dim }), [bgKind, color, dim]);
+  const bg: Background = useMemo(() => (bgKind === 'color' ? { kind: 'color', color } : { kind: 'blur', dim, amount: blurAmt }), [bgKind, color, dim, blurAmt]);
 
   const releaseVideo = (list: Item[]) => list.forEach((i) => i.kind === 'video' && URL.revokeObjectURL(i.url));
 
@@ -463,6 +464,8 @@ export default function ResizeTool() {
               setColor={setColor}
               dim={dim}
               setDim={setDim}
+              blur={blurAmt}
+              setBlur={setBlurAmt}
               margin={margin}
               setMargin={setMargin}
             />
