@@ -43,6 +43,7 @@ export default function CoverTool() {
   const [bgKind, setBgKind] = useState<'color' | 'blur'>('blur');
   const [color, setColor] = useState('#000000');
   const [dim, setDim] = useState(0.2);
+  const [blurAmt, setBlurAmt] = useState(1);
   const [margin, setMargin] = useState(0);
   const [format, setFormat] = useState<'png' | 'jpeg'>('png');
   const [showGuide, setShowGuide] = useState(true);
@@ -75,7 +76,7 @@ export default function CoverTool() {
     () => (img && ratioOk ? batchOutputSize([img], ratio.w, ratio.h, sizeMode) : null),
     [img, ratio.w, ratio.h, ratioOk, sizeMode],
   );
-  const bg: Background = useMemo(() => (bgKind === 'color' ? { kind: 'color', color } : { kind: 'blur', dim }), [bgKind, color, dim]);
+  const bg: Background = useMemo(() => (bgKind === 'color' ? { kind: 'color', color } : { kind: 'blur', dim, amount: blurAmt }), [bgKind, color, dim, blurAmt]);
 
   const [canSave] = useState(() => canShareType('x.png', 'image/png'));
   const [touch] = useState(isTouch);
@@ -400,6 +401,8 @@ export default function CoverTool() {
               setColor={setColor}
               dim={dim}
               setDim={setDim}
+              blur={blurAmt}
+              setBlur={setBlurAmt}
               margin={margin}
               setMargin={setMargin}
             />

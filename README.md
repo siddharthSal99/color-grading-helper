@@ -10,7 +10,7 @@ Two browser tools for preparing images. Everything runs locally in the browser, 
 
 - **Ratios:** Reels/Stories 9:16 (1080×1920), feed portrait 4:5, square, landscape 16:9, or a custom W:H.
 - **Size:** "Instagram" makes the short side 1080 px. "Full resolution" keeps every source pixel and grows the canvas around it (capped at 3840 px).
-- **Padding:** a solid color (presets or a picker) or a blurred, optionally darkened, copy of the content. An extra margin slider adds space on all sides.
+- **Padding:** a zoomed-in copy of the content (the default), with a **Blur** slider from sharp to very soft and a **Darken** slider; or a solid color (presets or a picker). An extra margin slider adds space on all sides. The Reel cover tab uses the same options.
 - **Batches:** pick several pictures (or add more with **+ Add**) and they all get the same ratio, pixel size and padding, so vertical and horizontal shots sit together in one reel or carousel. Reorder with ← →; files are numbered in that order. Download them all as a .zip, or save them straight to Photos (below).
 - **Images** export as PNG or JPEG. **Videos** are re-encoded on your device with WebCodecs (via [mediabunny](https://mediabunny.dev)) to MP4, H.264 where the browser supports it, keeping the frame rate and audio. Phone videos with rotation metadata come out upright. Needs a recent Chrome, Edge, Safari or Firefox.
 
